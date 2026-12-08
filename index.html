@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f8f9fc">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23583bc4'/%3E%3Cpath d='m7 13 9-5 9 5-9 5zM7 19l9 5 9-5' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <title>Folio — PDF Editor</title>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><i data-icon="layers-2"></i> Folio<span>PDF editor</span></div>
+    <div class="filename"><i data-icon="file-text"></i><span id="filename">Fieldnotes.pdf</span></div>
+    <div class="actions">
+      <input type="file" id="file" accept="application/pdf,.pdf" hidden>
+      <button id="open"><i data-icon="folder-open"></i> Open PDF</button>
+      <button class="primary" id="save"><i data-icon="download"></i> Export PDF</button>
+    </div>
+  </header>
+  <div class="workspace">
+    <aside class="page-rail">
+      <div class="aside-heading"><i data-icon="panels-top-left"></i><h2>Pages</h2><span id="count"></span></div>
+      <nav id="pages" aria-label="Document pages"></nav>
+    </aside>
+    <main>
+      <div class="toolbar" aria-label="Editing tools">
+        <button id="select" class="active" aria-pressed="true"><i data-icon="mouse-pointer-2"></i> Select</button>
+        <button id="crop" aria-pressed="false"><i data-icon="crop"></i> Crop</button>
+        <span class="divider"></span>
+        <button id="cut"><i data-icon="scissors"></i> Cut</button>
+        <button id="copy"><i data-icon="copy"></i> Copy</button>
+        <button id="paste"><i data-icon="clipboard-paste"></i> Paste</button>
+        <span class="divider"></span>
+        <button id="undo"><i data-icon="undo-2"></i> Undo</button>
+      </div>
+      <div id="crop-actions" class="crop-actions" hidden>
+        <span>Drag to select the area to keep.</span>
+        <button id="cancel">Cancel</button><button id="apply" class="primary" disabled>Apply crop</button>
+      </div>
+      <div id="stage"><div id="sheet" aria-label="PDF page"></div></div>
+      <footer>
+        <span id="status" role="status">Loading PDF…</span>
+        <div class="view-controls">
+          <button id="previous" aria-label="Previous page"><i data-icon="chevron-left"></i></button>
+          <span id="position"></span>
+          <button id="next" aria-label="Next page"><i data-icon="chevron-right"></i></button>
+          <span class="divider"></span>
+          <button id="out" aria-label="Zoom out"><i data-icon="minus"></i></button>
+          <span id="zoom">Fit</span>
+          <button id="in" aria-label="Zoom in"><i data-icon="plus"></i></button>
+          <button id="fit" aria-label="Fit page" title="Fit page"><i data-icon="maximize"></i></button>
+        </div>
+      </footer>
+    </main>
+    <aside class="inspector">
+      <div class="aside-heading"><i data-icon="sliders-horizontal"></i><h2>Inspector</h2></div>
+      <section><h3><i data-icon="scan-text"></i> Page fonts</h3><ul id="fonts"></ul></section>
+      <section><h3><i data-icon="file-text"></i> Page details</h3>
+        <dl><div><dt>Page size</dt><dd id="dimensions">—</dd></div><div><dt>Rotation</dt><dd id="rotation">—</dd></div></dl>
+      </section>
+      <section><h3><i data-icon="clipboard"></i> Page clipboard</h3><p id="clipboard">Copy or cut a page to paste it after the selected page.</p></section>
+    </aside>
+  </div>
+  <script type="module" src="/src/editor.js"></script>
+</body>
+</html>
