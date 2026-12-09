@@ -3,7 +3,11 @@ import { defineConfig } from 'vite';
 
 const assets = ['standard_fonts', 'cmaps', 'wasm'];
 
+const proxy = { '/api': 'http://127.0.0.1:8004' };
+
 export default defineConfig({
+  server: { proxy },
+  preview: { proxy },
   plugins: [{
     name: 'pdf-assets',
     configResolved() {

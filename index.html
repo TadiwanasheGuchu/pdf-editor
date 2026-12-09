@@ -25,6 +25,12 @@
     <main>
       <div class="toolbar" aria-label="Editing tools">
         <button id="select" class="active" aria-pressed="true"><i data-icon="mouse-pointer-2"></i> Select</button>
+        <button id="ocr">OCR scan</button>
+        <button id="pdfa">Export PDF/A</button>
+        <button id="add-text" aria-pressed="false">Add text</button>
+        <button id="edit-image" aria-pressed="false">Edit image</button>
+        <button id="add-image" aria-pressed="false">Add image</button>
+        <button id="edit-text" aria-pressed="false">Edit text</button>
         <button id="crop" aria-pressed="false"><i data-icon="crop"></i> Crop</button>
         <span class="divider"></span>
         <button id="cut"><i data-icon="scissors"></i> Cut</button>
@@ -61,6 +67,67 @@
       <section><h3><i data-icon="clipboard"></i> Page clipboard</h3><p id="clipboard">Copy or cut a page to paste it after the selected page.</p></section>
     </aside>
   </div>
+  <dialog id="text-dialog">
+    <form id="text-form">
+      <h2>Replace PDF text</h2>
+      <p id="text-style"></p>
+      <label for="replacement">Replacement</label>
+      <input id="replacement" maxlength="500" required>
+      <fieldset id="text-geometry" hidden disabled>
+        <legend>Line position and size</legend>
+        <label for="line-left">From left (pt)</label>
+        <input id="line-left" name="left" type="number" min="0" step="any" required>
+        <label for="line-top">From top (pt)</label>
+        <input id="line-top" name="top" type="number" min="0" step="any" required>
+        <label for="line-size">Font size (pt)</label>
+        <input id="line-size" name="size" type="number" min="0.01" max="1000" step="any" required>
+      </fieldset>
+      <p id="text-help" role="status"></p>
+      <div class="dialog-actions">
+        <button type="button" id="close-text">Close</button>
+        <button type="button" id="geometry-mode" aria-expanded="false" aria-controls="text-geometry">Move or resize</button>
+        <button class="primary" type="submit" id="replace-text">Replace and open copy</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="content-dialog" aria-labelledby="content-title">
+    <form id="content-form">
+      <h2 id="content-title">Add content</h2>
+      <fieldset id="new-text-fields">
+        <label for="new-text">Text</label>
+        <input id="new-text" name="text" maxlength="500" required>
+        <label for="new-font">Font</label>
+        <select id="new-font" name="font">
+          <option>Helvetica</option><option>Helvetica-Bold</option><option>Helvetica-Oblique</option>
+          <option>Times-Roman</option><option>Times-Bold</option><option>Times-Italic</option>
+          <option>Courier</option><option>Courier-Bold</option><option>Courier-Oblique</option>
+        </select>
+        <label for="new-size">Size (pt)</label>
+        <input id="new-size" name="size" type="number" min="6" max="144" value="14" required>
+        <label for="new-color">Color</label>
+        <input id="new-color" name="color" type="color" value="#24263b">
+      </fieldset>
+      <fieldset id="new-image-fields">
+        <label for="new-image">PNG or JPEG</label>
+        <input id="new-image" name="image" type="file" accept="image/png,image/jpeg" required>
+        <label for="new-width">Width (pt)</label>
+        <input id="new-width" name="width" type="number" min="1" max="10000" value="120" required>
+      </fieldset>
+      <fieldset id="image-geometry-fields" hidden disabled>
+        <label for="image-left">From left (pt)</label>
+        <input id="image-left" name="left" type="number" min="0" step="any" required>
+        <label for="image-top">From top (pt)</label>
+        <input id="image-top" name="top" type="number" min="0" step="any" required>
+        <label for="image-width">Width (pt)</label>
+        <input id="image-width" name="width" type="number" min="0.01" step="any" required>
+      </fieldset>
+      <p id="content-help" role="status"></p>
+      <div class="dialog-actions">
+        <button type="button" id="close-content">Close</button>
+        <button class="primary" type="submit" id="apply-content">Add and open copy</button>
+      </div>
+    </form>
+  </dialog>
   <script type="module" src="/src/editor.js"></script>
 </body>
 </html>

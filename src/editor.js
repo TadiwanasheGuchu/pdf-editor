@@ -67,8 +67,14 @@ let rendered;
 let selection;
 let dragging;
 let cropping = false;
+const pageTools = ['select', 'crop', 'edit-text', 'add-text', 'add-image', 'edit-image'];
+let activeTool = 'select';
+let contentSelection;
+let textSelection;
+let textRequest = false;
 let opening = false;
 let exporting = false;
+let processingPdf = false;
 let nextId = 0;
 
 const currentPage = () => documentState?.pages[current];
@@ -83,11 +89,13 @@ const rectBetween = (first, second) => ({
 
 function updateControls() {
   const count = documentState?.pages.length ?? 0;
-  for (const id of ['select', 'crop', 'copy', 'out', 'in', 'fit']) {
+  for (const id of [...pageTools, 'copy', 'out', 'in', 'fit']) {
     byId(id).disabled = !count;
   }
+  byId('open').disabled = opening;
   byId('cut').disabled = count < 2;
   byId('paste').disabled = !clipboard;
+  for (const id of ['ocr', 'pdfa']) byId(id).disabled = !count || opening || processingPdf;
   byId('save').disabled = !count || opening || exporting;
   byId('undo').disabled = !history.length;
   byId('previous').disabled = current === 0;
@@ -99,14 +107,17 @@ function updateControls() {
     : 'Copy or cut a page to paste it after the selected page.';
 }
 
-function mode(enabled) {
-  cropping = enabled;
+function mode(tool = 'select') {
+  activeTool = tool;
+  cropping = tool === 'crop';
   selection = dragging = undefined;
   sheet.querySelector('.crop-selection')?.remove();
-  sheet.classList.toggle('cropping', enabled);
-  byId('crop-actions').hidden = !enabled;
+  sheet.classList.toggle('cropping', cropping);
+  sheet.classList.toggle('editing-text', tool !== 'select' && !cropping);
+  byId('crop-actions').hidden = !cropping;
   byId('apply').disabled = true;
-  for (const [id, active] of [['crop', enabled], ['select', !enabled]]) {
+  for (const id of pageTools) {
+    const active = id === tool;
     byId(id).classList.toggle('active', active);
     byId(id).setAttribute('aria-pressed', active);
   }
@@ -254,7 +265,7 @@ async function display() {
   }
 }
 
-async function load(bytes, name) {
+async function load(bytes, name, page = 0) {
   opening = true;
   updateControls();
   status('Opening PDF…');
@@ -273,15 +284,17 @@ async function load(bytes, name) {
       bytes, pdf, task, name,
       pages: Array.from({ length: pdf.numPages }, (_, source) => ({ source, id: nextId++ })),
     };
-    current = zoom = 0;
+    current = Math.min(page, pdf.numPages - 1);
+    zoom = 0;
     clipboard = undefined;
     history = [];
     byId('filename').textContent = name;
-    mode(false);
+    mode();
     updatePages();
     status(`Opened ${name}`);
     void display();
     if (previous) void previous.task.destroy().catch(() => {});
+    return true;
   } catch (error) {
     if (task) void task.destroy().catch(() => {});
     status(`Could not open PDF: ${error.message}`);
@@ -294,7 +307,7 @@ async function load(bytes, name) {
 function navigate(index) {
   if (index < 0 || index >= (documentState?.pages.length ?? 0) || index === current) return;
   current = index;
-  mode(false);
+  mode();
   pages.querySelectorAll('button').forEach((element, position) => {
     element.setAttribute('aria-current', position === current ? 'page' : 'false');
   });
@@ -306,7 +319,7 @@ function commit(entries, position, message) {
   history.push({ pages: documentState.pages, current });
   documentState.pages = entries;
   current = position;
-  mode(false);
+  mode();
   updatePages();
   updateControls();
   status(message);
@@ -338,7 +351,7 @@ function undo() {
   if (!previous) return;
   documentState.pages = previous.pages;
   current = previous.current;
-  mode(false);
+  mode();
   updatePages();
   updateControls();
   status('Last edit undone.');
@@ -398,36 +411,77 @@ function applyCrop() {
   commit(entries, current, 'Crop applied.');
 }
 
+async function serialize({ bytes, pages: entries }) {
+  const pdf = await PDFDocument.load(bytes);
+  const originalPages = pdf.getPages();
+  const used = new Set();
+  const exportPages = [];
+  for (const entry of entries) {
+    const [page] = used.has(entry.source)
+      ? await pdf.copyPages(pdf, [entry.source])
+      : [originalPages[entry.source]];
+    used.add(entry.source);
+    exportPages.push(page);
+  }
+  if (entries.length !== originalPages.length || entries.some((entry, index) => entry.source !== index)) {
+    for (let index = originalPages.length - 1; index >= 0; index--) pdf.removePage(index);
+    for (const page of exportPages) pdf.addPage(page);
+  }
+  entries.forEach(({ crop }, index) => {
+    if (crop) exportPages[index].setCropBox(crop.x, crop.y, crop.width, crop.height);
+  });
+  return pdf.save();
+}
+
+function downloadPdf(bytes, name) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+async function processDocument(action) {
+  if (!documentState || opening || processingPdf) return;
+  const state = documentState;
+  const entries = state.pages;
+  const archival = action === 'pdfa';
+  processingPdf = true;
+  updateControls();
+  status(archival ? 'Converting and validating PDF/A-2b…' : 'Recognizing text on scanned pages…');
+  try {
+    const bytes = await serialize({ bytes: state.bytes, pages: entries });
+    const form = new FormData();
+    form.set('file', new Blob([bytes], { type: 'application/pdf' }), 'document.pdf');
+    const response = await requestPdf(`document/${action}`, form);
+    const output = new Uint8Array(await response.arrayBuffer());
+    if (archival || opening || textRequest || state !== documentState || entries !== state.pages) {
+      const suffix = archival ? 'pdfa-2b' : 'searchable';
+      downloadPdf(output, `${state.name.replace(/\.pdf$/i, '')}-${suffix}.pdf`);
+      status(archival ? 'Validated PDF/A-2b exported.' : 'Searchable PDF exported.');
+      return;
+    }
+    if (await load(output, state.name, current)) {
+      status('OCR complete. Export PDF to save the searchable copy.');
+    }
+  } catch (error) {
+    status(error.message);
+  } finally {
+    processingPdf = false;
+    updateControls();
+  }
+}
+
 async function exportPdf() {
   if (exporting || !documentState) return;
   exporting = true;
   updateControls();
-  const { bytes, name, pages: entries } = documentState;
+  const state = documentState;
+  const { name } = state;
   try {
-    const pdf = await PDFDocument.load(bytes);
-    const originalPages = pdf.getPages();
-    const used = new Set();
-    const exportPages = [];
-    for (const entry of entries) {
-      const [page] = used.has(entry.source)
-        ? await pdf.copyPages(pdf, [entry.source])
-        : [originalPages[entry.source]];
-      used.add(entry.source);
-      exportPages.push(page);
-    }
-    if (entries.length !== originalPages.length || entries.some((entry, index) => entry.source !== index)) {
-      for (let index = originalPages.length - 1; index >= 0; index--) pdf.removePage(index);
-      for (const page of exportPages) pdf.addPage(page);
-    }
-    entries.forEach(({ crop }, index) => {
-      if (crop) exportPages[index].setCropBox(crop.x, crop.y, crop.width, crop.height);
-    });
-    const url = URL.createObjectURL(new Blob([await pdf.save()], { type: 'application/pdf' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${name.replace(/\.pdf$/i, '')}-edited.pdf`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    const bytes = await serialize(state);
+    downloadPdf(bytes, `${name.replace(/\.pdf$/i, '')}-edited.pdf`);
     status('PDF exported.');
   } catch (error) {
     status(`Could not export PDF: ${error.message}`);
@@ -437,10 +491,195 @@ async function exportPdf() {
   }
 }
 
+const textDialog = byId('text-dialog');
+const replacementInput = byId('replacement');
+const textHelp = byId('text-help');
+const replaceButton = byId('replace-text');
+const textForm = byId('text-form');
+const geometryFields = byId('text-geometry');
+const geometryButton = byId('geometry-mode');
+
+function geometryMode(enabled) {
+  geometryFields.hidden = geometryFields.disabled = !enabled;
+  geometryButton.setAttribute('aria-expanded', enabled);
+  geometryButton.textContent = enabled ? 'Back to replace' : 'Move or resize';
+  replacementInput.readOnly = enabled || !textSelection?.editable;
+  replaceButton.textContent = enabled ? 'Apply position and size' : 'Replace and open copy';
+  textHelp.textContent = enabled
+    ? 'Set the line’s distance from the visible page edges and its font size.'
+    : textSelection?.editable
+      ? 'Enter text that fits the original line. This opens a new editable copy.'
+      : 'This line uses a font or layout that Folio can inspect but cannot replace.';
+}
+
+button('geometry-mode', () => {
+  geometryMode(geometryFields.hidden);
+  (geometryFields.hidden ? replacementInput : byId('line-left')).focus();
+});
+
+const contentDialog = byId('content-dialog');
+const contentForm = byId('content-form');
+const contentHelp = byId('content-help');
+const applyContent = byId('apply-content');
+
+async function pdfApi(path, selection, form = new FormData()) {
+  form.set('file', new Blob([selection.bytes], { type: 'application/pdf' }), 'document.pdf');
+  form.set('page', selection.page);
+  form.set('x', selection.x);
+  form.set('y', selection.y);
+  return requestPdf(path, form);
+}
+
+async function requestPdf(path, form) {
+  const response = await fetch(`/api/${path}`, { method: 'POST', body: form });
+  if (response.ok && response.headers.get('content-type')?.includes(
+    path.endsWith('/inspect') ? 'application/json' : 'application/pdf',
+  )) return response;
+  const result = await response.json().catch(() => null);
+  const detail = result?.detail;
+  throw new Error(typeof detail === 'string' ? detail : 'Start the local Python API to edit PDF content.');
+}
+
+function configureContentDialog(kind) {
+  contentForm.reset();
+  for (const [id, expected] of [
+    ['new-text-fields', 'text'], ['new-image-fields', 'image'], ['image-geometry-fields', 'geometry'],
+  ]) {
+    const fields = byId(id);
+    fields.hidden = fields.disabled = kind !== expected;
+  }
+  byId('content-title').textContent = { text: 'Add text', image: 'Add image', geometry: 'Move or resize image' }[kind];
+  applyContent.textContent = kind === 'geometry' ? 'Apply position and width' : 'Add and open copy';
+  contentHelp.textContent = '';
+}
+
+sheet.addEventListener('click', async (event) => {
+  if (activeTool === 'select' || cropping || !rendered || textRequest || opening) return;
+  const tool = activeTool;
+  const state = documentState;
+  const entries = state.pages;
+  const page = current;
+  const [x, y] = pointer(event);
+  const target = {
+    page,
+    x: Math.min(1, x / rendered.box.width),
+    y: Math.min(1, y / rendered.box.height),
+  };
+  if (tool === 'add-text' || tool === 'add-image') {
+    contentSelection = { ...target, state, entries, kind: tool === 'add-text' ? 'text' : 'image' };
+    configureContentDialog(contentSelection.kind);
+    contentDialog.showModal();
+    return;
+  }
+  textRequest = true;
+  const imageEdit = tool === 'edit-image';
+  status(imageEdit ? 'Inspecting image…' : 'Inspecting text…');
+  try {
+    target.bytes = await serialize({ bytes: state.bytes, pages: entries });
+    const info = await (await pdfApi(imageEdit ? 'image/inspect' : 'text/inspect', target)).json();
+    if (activeTool !== tool || state !== documentState || entries !== state.pages || page !== current) return;
+    if (imageEdit) {
+      contentSelection = { ...target, state, entries, kind: 'geometry' };
+      configureContentDialog('geometry');
+      for (const name of ['left', 'top', 'width']) {
+        byId(`image-${name}`).value = Number(info[name].toFixed(2));
+      }
+      status('Image inspected.');
+      contentDialog.showModal();
+      return;
+    }
+    textSelection = { ...target, editable: info.editable };
+    replacementInput.value = info.text;
+    byId('text-style').textContent = [...new Set(info.styles.map(
+      ({ font, size }) => `${font} · ${Number(size.toFixed(2))} pt`,
+    ))].join(' / ');
+    geometryButton.hidden = !info.geometry;
+    if (info.geometry) {
+      for (const name of ['left', 'top', 'size']) {
+        byId(`line-${name}`).value = Math.max(0, Number(info.geometry[name].toFixed(2)));
+      }
+    }
+    geometryMode(false);
+    replaceButton.hidden = !info.editable;
+    replaceButton.disabled = !info.editable;
+    status('Text inspected.');
+    textDialog.showModal();
+    replacementInput.select();
+  } catch (error) {
+    status(error.message);
+  } finally {
+    textRequest = false;
+  }
+});
+
+textForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!textSelection?.editable || textRequest) return;
+  textRequest = true;
+  replaceButton.disabled = geometryButton.disabled = true;
+  const reposition = !geometryFields.hidden;
+  textHelp.textContent = 'Updating text…';
+  try {
+    const form = new FormData(textForm);
+    if (!reposition) form.set('replacement', replacementInput.value);
+    const response = await pdfApi(reposition ? 'text/geometry' : 'text/replace', textSelection, form);
+    await openEditedCopy(response, textSelection.page, textDialog, reposition ? 'Text position and size updated.' : 'Text replaced.');
+  } catch (error) {
+    textHelp.textContent = error.message;
+  } finally {
+    textRequest = false;
+    replaceButton.disabled = geometryButton.disabled = false;
+  }
+});
+
+button('close-text', () => { if (!textRequest) textDialog.close(); });
+textDialog.addEventListener('cancel', (event) => {
+  if (textRequest) event.preventDefault();
+});
+textDialog.addEventListener('close', () => { textSelection = undefined; });
+
+async function openEditedCopy(response, page, dialog, message) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const opened = await load(bytes, documentState.name, page);
+  if (!opened) throw new Error('The edited PDF could not be reopened.');
+  dialog.close();
+  status(`${message} Export PDF to save the edited copy.`);
+}
+
+contentForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!contentSelection || textRequest) return;
+  const { state, entries, kind, ...target } = contentSelection;
+  if (state !== documentState || entries !== state.pages) {
+    contentDialog.close();
+    return;
+  }
+  textRequest = true;
+  applyContent.disabled = true;
+  contentHelp.textContent = 'Updating PDF…';
+  try {
+    target.bytes ??= await serialize({ bytes: state.bytes, pages: entries });
+    const response = await pdfApi(kind === 'geometry' ? 'image/geometry' : `content/${kind}`, target, new FormData(contentForm));
+    const message = { text: 'Text added.', image: 'Image added.', geometry: 'Image position and width updated.' }[kind];
+    await openEditedCopy(response, target.page, contentDialog, message);
+  } catch (error) {
+    contentHelp.textContent = error.message;
+  } finally {
+    textRequest = false;
+    applyContent.disabled = false;
+  }
+});
+
+button('close-content', () => { if (!textRequest) contentDialog.close(); });
+contentDialog.addEventListener('cancel', (event) => {
+  if (textRequest) event.preventDefault();
+});
+contentDialog.addEventListener('close', () => { contentSelection = undefined; });
+
 function adjustZoom(factor) {
   if (!rendered) return;
   zoom = Math.max(0.15, Math.min(3, rendered.scale * factor));
-  mode(false);
+  mode();
   void display();
 }
 
@@ -455,22 +694,36 @@ byId('file').addEventListener('change', async ({ target }) => {
     status(`Could not read PDF: ${error.message}`);
   }
 });
-button('select', () => mode(false));
-button('crop', () => mode(!cropping));
-button('cancel', () => mode(false));
+button('select', () => mode());
+button('crop', () => mode(cropping ? 'select' : 'crop'));
+for (const [tool, message] of [
+  ['edit-image', 'Click an image to move or resize it.'],
+  ['edit-text', 'Click a line of PDF text to inspect it.'],
+  ['add-text', 'Click where the new text should start.'],
+  ['add-image', 'Click where the top-left corner of the image should go.'],
+]) {
+  button(tool, () => {
+    mode(activeTool === tool ? 'select' : tool);
+    if (activeTool === tool) status(message);
+  });
+}
+button('cancel', () => mode());
 button('apply', applyCrop);
 button('cut', () => copyPage(true));
 button('copy', () => copyPage(false));
 button('paste', pastePage);
 button('undo', undo);
 button('save', exportPdf);
+button('ocr', () => processDocument('ocr'));
+button('pdfa', () => processDocument('pdfa'));
 button('previous', () => navigate(current - 1));
 button('next', () => navigate(current + 1));
 button('out', () => adjustZoom(1 / 1.2));
 button('in', () => adjustZoom(1.2));
-button('fit', () => { zoom = 0; mode(false); void display(); });
+button('fit', () => { zoom = 0; mode(); void display(); });
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && cropping) mode(false);
+  if (textDialog.open || contentDialog.open) return;
+  if (event.key === 'Escape' && activeTool !== 'select') mode();
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || !documentState) return;
   if (window.getSelection()?.toString()) return;
   const actions = { c: () => copyPage(false), x: () => copyPage(true), v: pastePage, z: undo };
@@ -491,7 +744,10 @@ new ResizeObserver(() => {
   }, 120);
 }).observe(stage);
 
+opening = true;
 updateControls();
 samplePdf().then((bytes) => load(bytes, 'Fieldnotes.pdf')).catch((error) => {
+  opening = false;
+  updateControls();
   status(`Could not load example PDF: ${error.message}`);
 });
